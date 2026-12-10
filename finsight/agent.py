@@ -25,7 +25,7 @@ for line in (Path(__file__).parent.parent / ".env").read_text().splitlines() if 
 
 def llm():
     """Model is one env var: FINSIGHT_MODEL=groq:openai/gpt-oss-120b, google_genai:gemini-2.5-flash, ..."""
-    return init_chat_model(os.environ.get("FINSIGHT_MODEL", "groq:openai/gpt-oss-120b"), temperature=0, max_retries=8)
+    return init_chat_model(os.environ.get("FINSIGHT_MODEL", "groq:openai/gpt-oss-120b"), temperature=0, max_retries=8, timeout=120)
 
 
 @tool

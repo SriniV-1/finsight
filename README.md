@@ -21,23 +21,23 @@ The LLM only plans tool calls and writes prose. Data, queries, checking, grading
 
 ## Results
 
-### Question answering (30-question dev set)
+### Question answering (150 questions)
 
-150 questions are generated from templates over the annual table (`eval/make_questions.py`): lookups, margins, margin changes, growth rates, R&D intensity and three-way comparisons, each with an answer computed in SQL. They are shuffled, so the first 30 cover all six types. A numeric answer is correct within 1% (or 0.15 points for percentages). Same model for all three systems.
+150 questions are generated from templates over the annual table (`eval/make_questions.py`): lookups, margins, margin changes, growth rates, R&D intensity and three-way comparisons, each with an answer computed in SQL. A numeric answer is correct within 1% (or 0.15 points for percentages). Same model for all three systems. `python -m eval.run --report` rescores the saved answers with the current citation check.
 
 | System | Accuracy | Claims that fail the citation check | Answers with any |
 |---|---|---|---|
-| **Agent** (tools + citation check) | **96.7%** (29/30) | **0** | **0/30** |
-| Single prompt, data pasted in, no tools | 100% (30/30) | 64 | 27/30 |
-| Single prompt, no data | 3.3% (1/30) | 67 | 30/30 |
+| **Agent** (tools + citation check) | **99.3%** (149/150) | **8** | **6/150** |
+| Single prompt, data pasted in, no tools | 99.3% (149/150) | 307 | 130/150 |
+| Single prompt, no data | 3.3% (5/150) | 412 | 150/150 |
 
 What this shows:
 - Without data, the model can't recall exact figures for these companies.
-- With the company's table pasted in, one prompt gets the numbers right on these questions, but it does the arithmetic in its head, so most of its numbers can't be traced to a source. Some intermediate figures it wrote were off by 10x even when the final answer was right.
-- The agent matches that accuracy and every claim checks out. Its one miss reported a 36.9% decline as +36.9.
-- The agent averaged 1.4 tool calls and 13 seconds per question. The verify step sent 21 answers back for fixes over the 30 questions.
+- With the company's table pasted in, one prompt gets the numbers right, but it does the arithmetic in its head, so most of its numbers can't be traced to a source. Some intermediate figures it wrote were off by 10x even when the final answer was right.
+- The agent matches that accuracy, and 144 of its 150 answers pass the citation check. Its one miss reported a 36.9% decline as +36.9. The 6 flagged answers were all correct; most state a computed percentage the check couldn't find in the cited rows.
+- The agent averaged 1.5 tool calls and 12 seconds per question. The verify step sent answers back for fixes 80 times in total.
 
-The full 150 have not been run yet: Groq's free tier allows about 200k tokens a day, so it takes 2-3 days. `python -m eval.run --all` resumes where it stopped.
+On the first 30 questions (run first, as a dev set) the agent scored 29/30 with no flagged claims; the pasted-data prompt scored 30/30 with 27/30 answers flagged.
 
 ### Revenue forecasting (walk-forward)
 
