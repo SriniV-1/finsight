@@ -22,7 +22,7 @@ st.caption("Equity research notes on 50 US semiconductor companies, built only f
 
 @st.cache_data(show_spinner="Running the walk-forward forecast...")
 def forecasts():
-    df = forecast.features(forecast.load())
+    df = forecast.panel(forecast.load())
     return df, forecast.walk_forward(df)
 
 
@@ -54,16 +54,17 @@ with fc_tab:
     c.metric("MAPE, last-growth baseline", f"{res.ape_drift.mean():.1%}",
              f"{1 - res.ape_gbm.mean() / res.ape_drift.mean():.0%} lower with boosting", delta_color="off")
     st.caption(f"Walk-forward: each of {res.quarter.nunique()} quarters ({res.quarter.min()} to {res.quarter.max()}) "
-               "is forecast by a model trained only on earlier quarters. Total company revenue; SEC's company "
+               "uses filings public by the end of day 60, New York time. Total company revenue. SEC company "
                "facts carry no segment breakdown.")
 
-    ticker = st.selectbox("Company", sorted(df.ticker.unique()), index=sorted(df.ticker.unique()).index("NVDA"))
+    tickers = sorted(df.ticker.unique())
+    ticker = st.selectbox("Company", tickers, index=tickers.index("NVDA") if "NVDA" in tickers else 0)
     hist = df[(df.ticker == ticker) & df.revenue.notna()].set_index("quarter")["revenue"]
     fc = res[res.ticker == ticker].set_index("quarter")[["gbm", "base"]]
     chart = pd.DataFrame({"Reported": hist, "Forecast (boosting)": fc.gbm, "Seasonal-naive": fc.base}) / 1e9
     chart.index = chart.index.astype(str)
     st.line_chart(chart.tail(24), y_label="Revenue, $B")
-    st.subheader("Next quarter")
+    st.subheader("Latest scheduled forecast")
     first, *drivers = forecast.explain(df, ticker).split("\n")
     st.markdown(f"<div class='note'>{first}<br><br>" + "<br>".join(d.lstrip('- ') for d in drivers) + "</div>",
                 unsafe_allow_html=True)
