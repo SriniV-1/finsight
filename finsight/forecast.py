@@ -1,4 +1,4 @@
-"""Next-quarter revenue forecasts: gradient boosting vs a seasonal-naive baseline, walk-forward.
+"""In-quarter revenue forecasts: gradient boosting vs a seasonal-naive baseline, walk-forward.
 
 python -m finsight.forecast            # walk-forward MAPE over the last 8 quarters
 python -m finsight.forecast NVDA       # also explain the latest forecast for one company
@@ -43,7 +43,8 @@ def cutoff(quarter):
 
 
 def snapshot(facts, as_of):
-    visible = facts[facts.filed <= as_of.tz_localize(None)]
+    local_time = as_of.tz_convert("America/New_York").tz_localize(None)
+    visible = facts[facts.filed <= local_time]
     flows = visible[(visible.metric == "revenue") & visible.start.notna()]
     years = metrics.pick(flows[(flows.form == "10-K") & flows.days.between(350, 380)])
     rev = metrics.quarterly_flows(flows, years)
@@ -99,10 +100,11 @@ def panel(facts, through=None):
     first = pd.Period(facts.end.min(), freq="Q") + 6
     rows = []
     pending = None
-    for q in pd.period_range(first, last_day.to_period("Q"), freq="Q"):
+    last_origin = last_day.to_period("Q")
+    if cutoff(last_origin).date() > last_day.date():
+        last_origin -= 1
+    for q in pd.period_range(first, last_origin, freq="Q"):
         as_of = cutoff(q)
-        if as_of.date() > last_day.date():
-            break
         wide = snapshot(facts, as_of)
         if "revenue" not in wide:
             continue
@@ -120,7 +122,9 @@ def panel(facts, through=None):
             rows.append(pending)
     if not rows:
         raise ValueError("No eligible forecasts. Check filing dates and history length.")
-    return pd.concat(rows, ignore_index=True)
+    df = pd.concat(rows, ignore_index=True)
+    df.attrs["last_origin"] = last_origin
+    return df
 
 
 def fit_at(df, q):
@@ -158,7 +162,7 @@ def walk_forward(df, n_test=TEST_QUARTERS, min_firms=25, end=None):
 
 def explain(df, ticker):
     """Explain only the most recent scheduled origin, never an old missing target."""
-    q = df.quarter.max()
+    q = df.attrs.get("last_origin", df.quarter.max())
     row = df[(df.ticker == ticker) & (df.quarter == q) & df.target.isna()]
     if row.empty:
         return f"No pending forecast for {ticker} at the {q} cutoff."
@@ -171,12 +175,13 @@ def explain(df, ticker):
     for f, label in FEATURES.items():
         alt = row[list(FEATURES)].copy()
         alt[f] = med[f]
-        effects.append((pred - float(m.predict(alt)[0]), f, label))
+        # Model outputs log growth. Convert both predictions before taking a point difference.
+        effects.append((np.exp(pred) - np.exp(float(m.predict(alt)[0])), f, label))
     for d, f, label in sorted(effects, key=lambda e: -abs(e[0]))[:3]:
         val = 100 * (np.exp(float(row[f].iloc[0])) - 1)
         typical = 100 * (np.exp(med[f]) - 1)
-        lines.append(f"- {label.capitalize()} was {val:+.1f}% (typical {typical:+.1f}%), which "
-                     f"{'raised' if d > 0 else 'lowered'} the forecast by about {abs(100 * d):.1f} points.")
+        lines.append(f"- {label.capitalize()} was {val:+.1f}% (typical {typical:+.1f}%). "
+                     f"Using the typical value would change forecast growth by {-100 * d:+.1f} percentage points.")
     return "\n".join(lines)
 
 

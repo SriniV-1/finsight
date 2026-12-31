@@ -77,3 +77,35 @@ def test_cutoff_boundary_and_late_peer():
         assert test.loc["DEF", "inventory_yoy_1"] == 0
         assert np.allclose(test.sector_yoy_1, test.yoy_1.median())
         assert np.isclose(test.loc["ABC", "yoy_1"], np.log(115 / 113))
+
+
+def test_reported_targets_excluded_and_missing_origin_not_reused(tmp_path):
+    path = tmp_path / "test.db"
+    db = connect(path)
+    populate(db)
+    # Simulate a January period end and filing ahead of the March 1 origin.
+    db.execute("""UPDATE facts SET start='2022-11-01', end='2023-01-31', filed='2023-02-20'
+                  WHERE cik=1 AND end='2023-03-31' AND concept='Revenues'""")
+    db.commit()
+    db.close()
+    facts = forecast.load(path)
+    panel = forecast.panel(facts, through="2023-03-01")
+    assert set(panel[panel.quarter == pd.Period("2023Q1")].ticker) == {"DEF", "GHI"}
+    # A stale database cannot offer predictions for a later scheduled origin.
+    stale = forecast.panel(facts, through="2024-06-01")
+    assert forecast.explain(stale, "DEF").startswith("No pending forecast")
+
+
+def test_explanation_converts_log_growth_to_percentage_points(monkeypatch):
+    q = pd.Period("2023Q1")
+    df = pd.DataFrame([dict(ticker="ABC", quarter=q, target=np.nan, base=1e9,
+                            **{k: 0.0 for k in forecast.FEATURES})])
+    df["yoy_1"] = np.log(2)
+
+    class EchoGrowth:
+        def predict(self, x):
+            return x.yoy_1.to_numpy()
+
+    train = df.assign(yoy_1=np.log(1.25))
+    monkeypatch.setattr(forecast, "fit_at", lambda *_: (EchoGrowth(), train))
+    assert "-75.0 percentage points" in forecast.explain(df, "ABC")

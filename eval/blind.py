@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import random
 import re
 import sqlite3
@@ -53,9 +54,10 @@ def prepare(folder, db_path=DB):
         facts = metrics.load(db, {"revenue", "operating_income"})
         ciks = dict(db.execute("SELECT ticker, cik FROM companies"))
     docs = {}
-    for q in read(QUESTIONS):
-        for ticker, end in q["periods"]:
-            f = facts[(facts.ticker == ticker) & (facts.end == end)]
+    questions = read(QUESTIONS)
+    for q in questions:
+        for ticker, end, form in q["periods"]:
+            f = facts[(facts.ticker == ticker) & (facts.end == end) & (facts.form == form)]
             f = f[((f.form == "10-K") & f.days.between(350, 380)) |
                   ((f.form == "10-Q") & f.days.between(80, 100))]
             deadline = date.fromisoformat(end) + timedelta(days=100)
@@ -63,16 +65,17 @@ def prepare(folder, db_path=DB):
             if f.empty:
                 raise ValueError(f"Missing contemporaneous filing for {ticker} {end}")
             first = f.sort_values(["filed", "accn"]).iloc[0]
-            values = metrics.pick(f[f.accn == first.accn]).set_index("metric").val.to_dict()
-            if set(values) != {"revenue", "operating_income"}:
+            selected = metrics.pick(f[f.accn == first.accn])
+            values = selected.set_index("metric").val.to_dict()
+            if selected.start.nunique() != 1 or set(values) != {"revenue", "operating_income"}:
                 raise ValueError(f"Incomplete filing for {ticker} {end}")
             accession = first.accn
             url = (f"https://www.sec.gov/Archives/edgar/data/{ciks[ticker]}/"
                    f"{accession.replace('-', '')}/{accession}-index.html")
-            docs[ticker, end] = dict(ticker=ticker, start=first.start, end=end, form=first.form,
+            docs[ticker, end, form] = dict(ticker=ticker, start=selected.start.iloc[0], end=end, form=form,
                                      filed=first.filed, accession=accession, url=url, unit="USD", **values)
     packets, keys = [], []
-    for q in read(QUESTIONS):
+    for q in questions:
         evidence = [docs[tuple(p)] for p in q["periods"]]
         sources = {f"S{i}": doc for i, doc in enumerate(sorted(evidence, key=lambda d: d["accession"]), 1)}
         packet = dict(id=q["id"], question=q["question"], instructions=INSTRUCTIONS, sources=sources)
@@ -85,6 +88,20 @@ def prepare(folder, db_path=DB):
 
 def paired(folder):
     packets = read(folder / "packets.jsonl")
+    questions = {q["id"]: q for q in read(QUESTIONS)}
+    if len(packets) != len(questions) or {p["id"] for p in packets} != questions.keys():
+        raise ValueError("Incomplete or duplicate evidence packets")
+    golds = []
+    for packet in packets:
+        q = questions[packet["id"]]
+        docs = {(d["ticker"], d["end"], d["form"]): d for d in packet["sources"].values()}
+        evidence = [docs[tuple(p)] for p in q["periods"]]
+        if (packet["question"] != q["question"] or packet["instructions"] != INSTRUCTIONS
+                or len(packet["sources"]) != len(evidence)):
+            raise ValueError("Packet does not match frozen challenge")
+        golds.append(dict(id=q["id"], kind=q["kind"], unit=q["unit"], gold=gold(q["operation"], evidence)))
+    if sorted(golds, key=lambda r: r["id"]) != sorted(read(folder / "gold.jsonl"), key=lambda r: r["id"]):
+        raise ValueError("Gold answers do not match frozen packets")
     outputs = []
     for system in SYSTEMS:
         rows = read(folder / f"{system}.jsonl")
@@ -96,12 +113,17 @@ def paired(folder):
             if (row["packet_id"] != p["packet_id"] or
                     digest({k: v for k, v in p.items() if k != "packet_id"}) != p["packet_id"]):
                 raise ValueError("Evidence packet mismatch")
-            if not row["answer"].strip() or row["seconds"] < 0 or row["cost_usd"] < 0:
+            measures = (row["seconds"], row["cost_usd"])
+            if not row["answer"].strip() or not all(math.isfinite(x) and x >= 0 for x in measures):
                 raise ValueError("Require a response, latency and measured cost")
             outputs.append((system, p, row))
     if len({r["model"] for _, _, r in outputs}) != 1:
         raise ValueError("Use one model for both systems")
     return outputs
+
+
+def split_claims(answer):
+    return re.split(r"(?<=[.!?])\s+|\n+", answer.strip())
 
 
 def blind(folder):
@@ -110,7 +132,7 @@ def blind(folder):
     reviews, key = [], []
     for index, (system, packet, row) in enumerate(outputs):
         # Keep all sentences, including the final answer and explicit abstentions.
-        for n, claim in enumerate(re.split(r"(?<=[.!?])\s+|\n+", row["answer"].strip())):
+        for n, claim in enumerate(split_claims(row["answer"])):
             cid = f"{index:04}-{n:02}"
             reviews.append(dict(claim_id=cid, question=packet["question"], sources=packet["sources"],
                                 claim=claim, label=None, evidence_note=""))
@@ -122,6 +144,8 @@ def blind(folder):
 
 def score(q, answer):
     """A malformed or missing answer never counts as an intentional abstention."""
+    if not answer.strip():
+        return False, False
     last = answer.strip().splitlines()[-1].strip().replace("−", "-")
     match = re.fullmatch(r"ANSWER:\s*(ABSTAIN|[+-]?(?:\d+(?:\.\d+)?|\.\d+))(?:\s*\[S\d+\])*", last)
     token = match[1] if match else None
@@ -130,6 +154,8 @@ def score(q, answer):
     if token is None or q["gold"] is None:
         return False, False
     value = float(token)
+    if q["gold"] != 0 and value * q["gold"] <= 0:
+        return False, False
     if q["unit"] == "usd":
         return abs(value - q["gold"]) <= .01 * abs(q["gold"]), False
     return correct(q, value), False
@@ -156,6 +182,8 @@ def report(folder):
             if review["label"] not in ("supported", "unsupported", "unclear") or not review["evidence_note"].strip():
                 raise ValueError("Label every claim and record filing evidence")
             claims.append(review)
+        if [r["claim"] for r in claims] != split_claims(row["answer"]):
+            raise ValueError("Missing or altered claims in the private mapping")
         results.append(dict(row, system=system, gold=q["gold"], correct=ok,
                             abstained=abstained, claims=claims))
     write(folder / "scored.jsonl", results)
