@@ -5,7 +5,7 @@ python -m finsight.ingest NVDA AMD   # just these
 """
 import json
 import sqlite3
-import sys
+import argparse
 import time
 import urllib.request
 from pathlib import Path
@@ -58,10 +58,11 @@ def connect(path=DB):
     return db
 
 
-def main(tickers):
+def main(tickers, min_fy=None):
     index = {v["ticker"]: v for v in get("https://www.sec.gov/files/company_tickers.json").values()}
     db = connect()
-    min_fy = time.gmtime().tm_year - YEARS
+    if min_fy is None:
+        min_fy = time.gmtime().tm_year - YEARS
     for t in tickers:
         cik = index[t]["cik_str"]
         facts = get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json")
@@ -74,4 +75,8 @@ def main(tickers):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:] or TICKERS)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--min-fy", type=int, help="earliest fiscal year to keep, e.g. 2016")
+    parser.add_argument("tickers", nargs="*")
+    args = parser.parse_args()
+    main(args.tickers or TICKERS, args.min_fy)

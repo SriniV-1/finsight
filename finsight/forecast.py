@@ -31,15 +31,20 @@ FEATURES = {
 
 def load(db_path=DB):
     """Keep every filing vintage. The latest-only quarterly table cannot reconstruct history."""
+    if str(db_path).endswith(".csv.gz"):
+        from finsight.snapshot import read
+        return read(db_path)
     with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as db:
         facts = metrics.load(db, {"revenue", "inventory"})
     facts["filed"] = pd.to_datetime(facts.filed, format="%Y-%m-%d", errors="coerce")
     return facts[facts.filed >= pd.to_datetime(facts.end)].copy()
 
 
-def cutoff(quarter):
-    """End of calendar day 60 in the target quarter, New York time (no intraday filing data)."""
-    return (quarter.start_time + pd.Timedelta(days=59, hours=23, minutes=59, seconds=59)).tz_localize(
+def cutoff(quarter, day=60):
+    """End of filing day, New York time. Day 0 is the close before the quarter."""
+    if day not in (0, 30, 60):
+        raise ValueError("Use day 0, 30 or 60")
+    return (quarter.start_time + pd.Timedelta(days=day - 1, hours=23, minutes=59, seconds=59)).tz_localize(
         "America/New_York")
 
 
@@ -56,13 +61,15 @@ def snapshot(facts, as_of):
     return q.pivot(index=["ticker", "quarter"], columns="metric", values="val").reset_index()
 
 
-def features(wide):
-    """One row per (ticker, quarter) with features known before that quarter and target = log yoy growth."""
+def features(wide, lag=1):
+    """Lag 2 backs off one quarter at early origins when last quarter has yet to file."""
+    if lag not in (1, 2):
+        raise ValueError("Use a one- or two-quarter lag")
     rows = []
     for t, g in wide.groupby("ticker"):
         g = g.set_index("quarter").sort_index()
-        # one extra quarter at the end: the next, not-yet-reported quarter to forecast
-        g = g.reindex(pd.period_range(g.index.min(), g.index.max() + 1, freq="Q"))
+        # Include pending quarters even without entries in the source table.
+        g = g.reindex(pd.period_range(g.index.min(), g.index.max() + lag, freq="Q"))
         r = np.log(g["revenue"].where(g["revenue"] > 0))
         inv = np.log(g["inventory"].where(g["inventory"] > 0)) if "inventory" in g else r * np.nan
         f = pd.DataFrame({
@@ -70,16 +77,16 @@ def features(wide):
             "revenue": g["revenue"],
             "base": g["revenue"].shift(4),                 # seasonal-naive forecast
             "target": r - r.shift(4),                       # log yoy growth of this quarter
-            "yoy_1": (r - r.shift(4)).shift(1),
-            "yoy_2": (r - r.shift(4)).shift(2),
-            "qoq_1": (r - r.shift(1)).shift(1),
+            "yoy_1": (r - r.shift(4)).shift(lag),
+            "yoy_2": (r - r.shift(4)).shift(lag + 1),
+            "qoq_1": (r - r.shift(1)).shift(lag),
             "seasonal": r.shift(4) - r.shift(5),
-            "inventory_yoy_1": (inv - inv.shift(4)).shift(1),
+            "inventory_yoy_1": (inv - inv.shift(4)).shift(lag),
         }, index=g.index)
         rows.append(f)
     df = pd.concat(rows).rename_axis("quarter").reset_index()
     sector = df.groupby("quarter")["target"].median()
-    df["sector_yoy_1"] = (df.quarter - 1).map(sector)
+    df["sector_yoy_1"] = (df.quarter - lag).map(sector)
     df["inventory_yoy_1"] = df["inventory_yoy_1"].fillna(0)  # a few firms carry no inventory
     return df[df.base > 0].dropna(subset=["base", "yoy_1", "yoy_2", "qoq_1", "seasonal", "sector_yoy_1"])
 

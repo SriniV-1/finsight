@@ -10,3 +10,13 @@ This is a small diagnostic set. Keep all eight cases, including both questions w
 6. Replace the review copy with the completed labels, then run `python -m eval.blind report data/challenge`. It requires every label and note. The summary separates numerical accuracy, support, correct and false abstentions, median latency and total cost. `scored.jsonl` retains all cases for inspection. Start a new directory for a new run.
 
 Dollar answers use full dollars and a 1% tolerance. Percent and percentage-point answers allow 0.15 points or 1% relative error, whichever is larger. A nonzero change must have the correct sign even within the numeric tolerance. The last line must explicitly say `ANSWER: ABSTAIN` to count as an abstention. For example, the original COHU case had a gold change of −36.8592%. Reporting +36.9% fails even if the source contains the magnitude. The new tests cover that sign error.
+
+## Optional two-reader adjudication
+
+After blinding, keep the original ungraded `review.jsonl` intact. Give a separate copy to each independent reviewer. Collect their completed copies as `first.jsonl` and `second.jsonl`. Keep names, private mappings, raw model transcripts and answer keys out of the review files.
+
+1. Run `python -m eval.review triage data/challenge`. This locks both grade sets and creates `disputes.jsonl` with only disputed claims and no prior decisions.
+2. Have a third independent reader complete the disputed rows using the same rubric. If there are no disputes, retain the empty file.
+3. Run `python -m eval.review finalize data/challenge` instead of the single-reader report. It checks unchanged initial grades, content and evidence notes, then emits `scored.jsonl` and `agreement.json`. The latter reports initial raw agreement, Cohen's kappa (null when undefined) and per-question paired outcomes requiring a correct answer and support for every claim.
+
+Reviewers must verify filings independently. The software checks record consistency and cannot establish reviewer independence or factual support on its own.

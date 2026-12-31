@@ -71,3 +71,45 @@ def test_blind_workflow():
         blind.report(folder)
         results = blind.read(folder / "scored.jsonl")
         assert len(results) == 16 and sum(r["correct"] for r in results) == 4
+
+
+def test_two_reader_disputes_with_private_key(tmp_path):
+    from eval import review
+
+    path = tmp_path / "challenge.db"
+    db = connect(path)
+    periods = sorted({tuple(p) for q in blind.read(blind.QUESTIONS) for p in q["periods"]})
+    for i, (ticker, end, form) in enumerate(periods, 1):
+        cik = ["AMD", "INTC", "NVDA"].index(ticker)
+        db.execute("INSERT OR IGNORE INTO companies VALUES (?, ?, ?)", (cik, ticker, ticker))
+        d = blind.date.fromisoformat(end)
+        start = d - blind.timedelta(days=90 if form == "10-Q" else 364)
+        for concept, value in [("Revenues", i * 100), ("OperatingIncomeLoss", 10)]:
+            db.execute("INSERT INTO facts VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                       (cik, concept, "USD", str(start), end, value, d.year, "Q1", form,
+                        str(d + blind.timedelta(days=40)), str(i)))
+    db.commit()
+    db.close()
+    folder = tmp_path / "trial"
+    blind.prepare(folder, path)
+    for system in blind.SYSTEMS:
+        blind.write(folder / f"{system}.jsonl", [
+            dict(id=p["id"], packet_id=p["packet_id"], model="fixture", answer="ANSWER: ABSTAIN",
+                 seconds=1, cost_usd=0)
+            for p in blind.read(folder / "packets.jsonl")])
+    blind.blind(folder)
+    template = blind.read(folder / "review.jsonl")
+    rows = [dict(r, label="unclear", evidence_note="fixture only") for r in template]
+    blind.write(folder / "first.jsonl", rows)
+    blind.write(folder / "second.jsonl", [dict(rows[0], label="supported"), *rows[1:]])
+    assert review.reconcile(folder) == 1
+    assert blind.read(folder / "disputes.jsonl") == template[:1]
+    with TestCase().assertRaisesRegex(ValueError, "Grade and explain"):
+        review.reconcile(folder, True)
+    dispute = dict(template[0], label="unsupported", evidence_note="fixture only")
+    (folder / "disputes.jsonl").write_text(json.dumps(dispute))
+    result = review.reconcile(folder, True)
+    assert result["agreement"] == 15 / 16
+    assert result["cohen_kappa"] == 0
+    assert len(result["correct_and_fully_supported"]) == 8
+    assert not any(any(x.values()) for x in result["correct_and_fully_supported"].values())

@@ -14,6 +14,8 @@ def test_saved_answer_pairs():
     assert all_rows["agent"]["citation_flags"] == 8
     assert all_rows["stuffed"]["citation_flags"] == 307
     assert all_rows["agent"]["changed_grade_ids"] == all_rows["stuffed"]["changed_grade_ids"] == []
+    assert all_rows["paired"] == {"median_extra_seconds": 2.9, "agent_faster": 52,
+                                 "agent_fewer_flags": 129, "prompt_fewer_flags": 0}
     remaining = report["splits"]["remaining"]
     assert remaining["n"] == 120
     assert remaining["agent"]["correct"] == 120

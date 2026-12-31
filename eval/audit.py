@@ -63,6 +63,14 @@ def audit(questions_path=HERE / "questions.jsonl", results=RESULTS):
         a, b = (set(row[s]["failed_ids"]) for s in SYSTEMS)
         row.update(n=len(ids), both_correct=len(ids - a - b), both_wrong=sorted(a & b),
                    agent_only_correct=sorted(b - a), stuffed_only_correct=sorted(a - b))
+        # Paired, descriptive comparisons of the same questions. Flags are diagnostics.
+        deltas = [scores["agent"][i]["seconds"] - scores["stuffed"][i]["seconds"] for i in ids]
+        row["paired"] = dict(
+            median_extra_seconds=round(median(deltas), 3),
+            agent_faster=sum(d < 0 for d in deltas),
+            agent_fewer_flags=sum(scores["agent"][i]["flags"] < scores["stuffed"][i]["flags"] for i in ids),
+            prompt_fewer_flags=sum(scores["agent"][i]["flags"] > scores["stuffed"][i]["flags"] for i in ids),
+        )
         splits[name] = row
     failed = sorted({i for s in SYSTEMS for i in splits["all"][s]["failed_ids"]})
     return {

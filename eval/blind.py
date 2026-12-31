@@ -161,8 +161,9 @@ def score(q, answer):
     return correct(q, value), False
 
 
-def report(folder):
-    reviews = read(folder / "review.jsonl")
+def report(folder, reviews=None):
+    if reviews is None:
+        reviews = read(folder / "review.jsonl")
     key = read(folder / "private.jsonl")
     labels = {r["claim_id"]: r for r in reviews}
     if len(reviews) != len(key) or set(labels) != {k["claim_id"] for k in key}:
@@ -197,6 +198,8 @@ def report(folder):
               f"false abstentions={sum(r['abstained'] for r in nums)}",
               f"median seconds={median(r['seconds'] for r in rows):.2f}",
               f"total USD={sum(r['cost_usd'] for r in rows):.6f}")
+
+    return results
 
 
 if __name__ == "__main__":

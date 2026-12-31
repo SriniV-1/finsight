@@ -47,29 +47,15 @@ On questions 31–150 the citation rules flagged 6 agent answers and 103 prompt 
 
 ### Blinded filing review
 
-[Eight fixed challenges](eval/challenge.jsonl) cover cross-filing comparisons, conflicting periods, signed changes and abstention. The [offline protocol](eval/BLIND.md) separates numeric scoring from independent review. The new comparison has no model runs or human labels yet.
+[Eight fixed challenges](eval/challenge.jsonl) cover cross-filing comparisons, conflicting periods, signed changes and abstention. The [offline protocol](eval/BLIND.md) separates numeric scoring from independent review. The new comparison has no model runs or human labels yet. The protocol supports independent reviews and blinded adjudication. Across the original 150 paired responses, the agent had fewer automatic flags on 129 questions, tied on 21 and took a median 2.9 extra seconds per pair. Flags still require human verification.
 
 ### Revenue forecasting
 
-The original 2024Q4–2026Q3 backtest covered 365 forecasts. It used latest-version facts, potentially including later restatements. **These historical results do not establish real-time performance.** The corrected run needs the raw SEC database. Its change from 7.7% remains unmeasured.
+For 2024Q4–2026Q3, the day-60 gradient booster reached **8.15% MAPE** on 324 unreported firm-quarters from 47 firms. Growth-adjusted forecasts reached 8.98% and seasonal-naive forecasts 17.67%. Ridge reached 7.99%. The paired uncertainty intervals for both Ridge and boosting against growth include zero. Growth also achieved lower revenue-weighted error.
 
-| Model | Historical MAPE | Historical median APE |
-|---|---|---|
-| Gradient boosting | 7.7% | 5.5% |
-| Last year's quarter × last quarter's year-over-year growth | 8.9% | |
-| Seasonal-naive (same quarter last year) | 18.3% | 14.9% |
+The old 7.7% figure described a latest-revision backtest. Its reconstructed 365 observations differ in coverage, features and timing. The corrected study freezes filing data at each forecast date and outcomes at day 60 of the next quarter. Some fiscal quarters can have ended by the prediction date. These are retrospective in-quarter estimates.
 
-The forecast now uses filings available by 23:59:59 New York time on day 60 of each target calendar quarter. Companyfacts supplies filing dates only. This is an in-quarter estimate for unreported revenue. Fiscal quarter ends vary, so some periods may have ended by then. Each snapshot selects concepts and revisions, derives Q4, reads inventory balances and computes the median growth of reporting firms. Missing inventory growth defaults to zero. The old quarterly table omitted inventory balances.
-
-Each target is valued at the following cutoff. Late or missing outcomes are excluded from scoring, and only labels available by the forecast date enter training. The three methods share every evaluated company, period and cutoff. The default uses the latest eight eligible quarters with at least 25 firms each. To request the original dates and export the predictions, run
-
-```sh
-python -m finsight.forecast --end 2026Q3 --audit-csv data/coverage.csv --csv data/paired.csv
-```
-
-The fixed window covers eight consecutive quarters from 2024Q4 through 2026Q3. Each needs at least 25 distinct firms with both eligible inputs and a positive revenue outcome by the next cutoff. The coverage CSV lists both cutoffs, eligible firms, paired firms, missing outcomes, training rows and status by quarter. A thin or unscorable quarter stops the fixed run before fitting or exporting predictions. The rolling default also stops if fewer than eight eligible quarters exist.
-
-On success the command reports the numerical difference from the historical MAPE. Changes in the roster, data coverage and inventory feature can also affect it. Retain the source database and both CSVs together. The universe uses today's ticker list and the history available in the local extract.
+See the [eight- and 24-quarter results](evidence/2026Q3/) and [reproduction protocol](FORECASTS.md) for the three horizons, four diagnostic arms, uncertainty estimates and prospective forecast ledger.
 
 ## Run it
 
