@@ -1,0 +1,79 @@
+"""Regression tests use only a small local SEC-shaped database."""
+from tempfile import TemporaryDirectory
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from finsight import forecast
+from finsight.ingest import connect
+
+
+def populate(db):
+    # Each Q4 is available only by subtracting Q1-Q3 from a 10-K.
+    rows = []
+    for cik, ticker in enumerate(["ABC", "DEF", "GHI"], 1):
+        db.execute("INSERT INTO companies VALUES (?, ?, ?)", (cik, ticker, ticker))
+        for i, q in enumerate(pd.period_range("2019Q1", "2023Q4", freq="Q")):
+            start, end = q.start_time.date(), q.end_time.date()
+            revenue = 100 + cik * i + i % 3
+            if q.quarter == 1:
+                total = 0
+            total += revenue
+            annual = q.quarter == 4
+            if annual:
+                start, revenue = start.replace(month=1), total
+            filed = end + pd.Timedelta(days=40)
+            params = (q.year, "FY" if annual else f"Q{q.quarter}", "10-K" if annual else "10-Q",
+                      str(filed), f"{ticker}-{q}")
+            rows.append((cik, "Revenues", "USD", str(start), str(end), revenue, *params))
+            rows.append((cik, "InventoryNet", "USD", None, str(end), 20 + i, *params))
+    db.executemany("INSERT INTO facts VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
+    db.commit()
+
+
+def test_prediction_unchanged_after_late_restatement():
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "test.db"
+        db = connect(path)
+        populate(db)
+        before = forecast.panel(forecast.load(path), through="2024-03-01")
+        # Day 60 of 2023Q1 is March 1. Change the annual residual, seasonal
+        # baseline, historical training data, inventory and the median peer.
+        for cik, concept, end in [(1, "Revenues", "2022-12-31"), (1, "Revenues", "2022-03-31"),
+                                  (1, "Revenues", "2020-03-31"), (1, "InventoryNet", "2022-12-31"),
+                                  (2, "Revenues", "2022-12-31")]:
+            db.execute("""INSERT INTO facts
+                SELECT cik, concept, unit, start, end, val * 5, fy, fp, form, '2023-03-02', accn || '-amended'
+                FROM facts WHERE cik=? AND concept=? AND end=?""", (cik, concept, end))
+        db.commit()
+        db.close()
+        after = forecast.panel(forecast.load(path), through="2024-03-01")
+        q = pd.Period("2023Q1")
+        pd.testing.assert_frame_equal(before[before.quarter <= q], after[after.quarter <= q])
+        assert after.loc[after.quarter == q, "inventory_yoy_1"].gt(0).all()
+        assert not before[before.quarter == q + 1].equals(after[after.quarter == q + 1])
+        a, b = [forecast.walk_forward(df, n_test=1, end=str(q)) for df in (before, after)]
+        assert len(a) == 3
+        assert a.as_of.eq(forecast.cutoff(q)).all()
+        assert np.isfinite(a[["gbm", "drift", "base"]]).all().all()
+        pd.testing.assert_frame_equal(a, b)
+
+
+def test_cutoff_boundary_and_late_peer():
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "test.db"
+        db = connect(path)
+        populate(db)
+        db.execute("UPDATE facts SET filed='2023-03-01' WHERE cik=1 AND end='2022-12-31'")
+        db.execute("UPDATE facts SET filed='2023-03-02' WHERE cik=3 AND end='2022-12-31'")
+        db.execute("UPDATE facts SET filed=NULL WHERE cik=2 AND concept='InventoryNet' AND end='2022-12-31'")
+        db.commit()
+        db.close()
+        df = forecast.panel(forecast.load(path), through="2023-03-01")
+        test = df[df.quarter == pd.Period("2023Q1")].set_index("ticker")
+        assert set(test.index) == {"ABC", "DEF"}
+        assert test.target.isna().all()
+        assert test.loc["DEF", "inventory_yoy_1"] == 0
+        assert np.allclose(test.sector_yoy_1, test.yoy_1.median())
+        assert np.isclose(test.loc["ABC", "yoy_1"], np.log(115 / 113))

@@ -11,7 +11,7 @@ import re
 import time
 from pathlib import Path
 
-from finsight import agent, cite
+from finsight import cite
 
 HERE = Path(__file__).parent
 RESULTS = HERE / "results"
@@ -37,6 +37,7 @@ def correct(q, x):
 
 
 def run(system, limit):
+    from finsight import agent
     qs = [json.loads(l) for l in (HERE / "questions.jsonl").read_text().splitlines()][:limit]
     RESULTS.mkdir(exist_ok=True)
     path = RESULTS / f"{system}__{model_tag()}.jsonl"

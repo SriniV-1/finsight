@@ -39,22 +39,31 @@ What this shows:
 
 On the first 30 questions (run first, as a dev set) the agent scored 29/30 with no flagged claims; the pasted-data prompt scored 30/30 with 27/30 answers flagged.
 
-### Revenue forecasting (walk-forward)
+### Blinded filing review
 
-Next-quarter total revenue, all 50 firms. Each of the last 8 quarters (2024Q4 to 2026Q3) is forecast by a model trained only on earlier quarters: 365 forecasts.
+Outside the 30 development questions, the agent got 120/120 numbers right and the same-data prompt got 119/120. The citation check measures text and number matches. It cannot establish that a filing supports a claim.
 
-| Model | MAPE | Median APE |
+[Eight fixed challenges](eval/challenge.jsonl) cover cross-filing comparisons, conflicting periods, signed changes and abstention. The [offline protocol](eval/BLIND.md) separates numeric scoring from independent review. The new comparison has no model runs or human labels yet.
+
+### Revenue forecasting
+
+The original 2024Q4–2026Q3 backtest covered 365 forecasts. It used latest-version facts, potentially including later restatements. **These historical results do not establish real-time performance.** The corrected run needs the raw SEC database. Its change from 7.7% remains unmeasured.
+
+| Model | Historical MAPE | Historical median APE |
 |---|---|---|
-| **Gradient boosting** (log yoy growth from lagged growth, momentum, seasonality, sector growth, inventory) | **7.7%** | **5.5%** |
-| Last year's quarter × last quarter's yoy growth | 8.9% | |
+| Gradient boosting | 7.7% | 5.5% |
+| Last year's quarter × last quarter's year-over-year growth | 8.9% | |
 | Seasonal-naive (same quarter last year) | 18.3% | 14.9% |
 
-Gradient boosting is 58% lower than seasonal-naive and 14% lower than the growth-adjusted baseline. Seasonal-naive is weak in this period because chip revenue grew fast; the second baseline is the fairer comparison.
+The forecast now uses filings available by 23:59:59 New York time on day 60 of each target calendar quarter. Companyfacts supplies filing dates only. This is an in-quarter estimate for unreported revenue. Fiscal quarter ends vary, so some periods may have ended by then. Each snapshot selects concepts and revisions, derives Q4, reads inventory balances and computes the median growth of reporting firms. Missing inventory growth defaults to zero. The old quarterly table omitted inventory balances.
 
-Each forecast is explained in plain words by resetting one feature at a time to its typical value:
+Each target is valued at the following cutoff. Late or missing outcomes are excluded from scoring, and only labels available by the forecast date enter training. The three methods share every evaluated company, period and cutoff. The default uses the latest eight eligible quarters with at least 25 firms each. To request the original dates and export the predictions, run
 
-> NVDA revenue for 2026Q4 is forecast at $109.71B, +92.5% versus the same quarter last year.
-> Year-over-year growth last quarter was +105.9% (typical +10.5%), which raised the forecast by about 56.9 points.
+```sh
+python -m finsight.forecast --end 2026Q3 --csv data/paired.csv
+```
+
+A fixed window requires at least one scored observation in each quarter. The command reports the numerical difference from the historical MAPE. Changes in the roster, data coverage and inventory feature can also affect it. Retain the source database and CSV together. The universe uses today's ticker list and the history available in the local extract.
 
 ## Run it
 
@@ -68,7 +77,7 @@ python -m finsight.agent "Why did AMD's operating margin change in fiscal 2024?"
 python -m finsight.forecast NVDA
 streamlit run app.py                           # dashboard
 python -m eval.run --all                       # eval, resumable
-pytest -q                                      # 11 tests, no API key needed
+pytest -q                                      # no API key needed
 ```
 
 Docker: `docker build -t finsight . && docker run -p 8501:8501 -v "$PWD/data:/app/data" --env-file .env finsight` (builds the data on first run).

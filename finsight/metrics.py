@@ -36,8 +36,9 @@ CREATE TABLE quarterly (ticker TEXT, period_end TEXT, metric TEXT, value REAL, a
 """
 
 
-def load(db):
-    names = {c: (m, i) for m, cs in CONCEPTS.items() for i, c in enumerate(cs)}
+def load(db, metrics=None):
+    names = {c: (m, i) for m, cs in CONCEPTS.items()
+             if metrics is None or m in metrics for i, c in enumerate(cs)}
     q = f"""SELECT c.ticker, f.concept, f.unit, f.start, f.end, f.val, f.form, f.filed, f.accn
             FROM facts f JOIN companies c USING (cik)
             WHERE f.concept IN ({','.join('?' * len(names))})"""
@@ -51,8 +52,25 @@ def load(db):
 
 def pick(df):
     """One value per (ticker, metric, period): best concept first, then the most recent filing (restatements win)."""
-    df = df.sort_values(["priority", "filed"], ascending=[True, False])
+    df = df.sort_values(["priority", "filed", "accn", "start"], ascending=[True, False, False, False])
     return df.drop_duplicates(["ticker", "metric", "start", "end"]).drop_duplicates(["ticker", "metric", "end"])
+
+
+def quarterly_flows(flows, fy):
+    """Derive Q4 only after picking the three inputs and annual total in the same snapshot."""
+    cols = ["ticker", "metric", "start", "end", "val", "accn"]
+    q = pick(flows[flows.days.between(80, 100)])[cols].assign(derived=0)
+    year = fy[fy.metric.isin(FLOW_FOR_Q4)][cols]
+    if year.empty or q.empty:
+        return q
+    keys = ["ticker", "metric", "end"]
+    year = year[~year.set_index(keys).index.isin(q.set_index(keys).index)]
+    inside = year.merge(q, on=["ticker", "metric"], suffixes=("", "_q"))
+    inside = inside[(inside.start_q >= inside.start) & (inside.end_q < inside.end)]
+    totals = inside.groupby(keys).val_q.agg(["size", "sum"]).reset_index()
+    q4 = year.merge(totals[totals["size"] == 3], on=keys)
+    q4["val"] -= q4["sum"]
+    return pd.concat([q, q4[cols].assign(derived=1)], ignore_index=True)
 
 
 def build(db):
@@ -68,17 +86,7 @@ def build(db):
     annual["fiscal_year"] = annual.end.str[:4].astype(int)
     annual = annual.sort_values("filed").drop_duplicates(["ticker", "fiscal_year", "metric"], keep="last")
 
-    # Quarterly: three-month flows, plus Q4 = full year minus the three quarters inside it.
-    q = pick(flows[flows.days.between(80, 100)])[["ticker", "metric", "start", "end", "val", "accn"]].assign(derived=0)
-    q4 = []
-    for (t, m), year in fy[fy.metric.isin(FLOW_FOR_Q4)].groupby(["ticker", "metric"]):
-        qs = q[(q.ticker == t) & (q.metric == m)]
-        for _, row in year.iterrows():
-            inside = qs[(qs.start >= row.start) & (qs.end < row.end)]
-            if len(inside) == 3 and not (qs.end == row.end).any():
-                q4.append({"ticker": t, "metric": m, "start": inside.end.max(), "end": row.end,
-                           "val": row.val - inside.val.sum(), "accn": row.accn, "derived": 1})
-    quarterly = pd.concat([q, pd.DataFrame(q4)])
+    quarterly = quarterly_flows(flows, fy)
 
     db.executescript(SCHEMA)
     db.executemany("INSERT INTO annual VALUES (?,?,?,?,?,?)",
