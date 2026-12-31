@@ -18,6 +18,7 @@ from finsight import metrics
 from finsight.ingest import DB
 
 TEST_QUARTERS = 8
+MIN_FIRMS = 25
 FEATURES = {
     "yoy_1": "year-over-year growth last quarter",
     "yoy_2": "year-over-year growth two quarters ago",
@@ -127,32 +128,56 @@ def panel(facts, through=None):
     return df
 
 
+def training_mask(df, q):
+    return (df.quarter < q) & (df.label_as_of <= cutoff(q)) & df.target.notna()
+
+
 def fit_at(df, q):
-    train = df[(df.quarter < q) & (df.label_as_of <= cutoff(q)) & df.target.notna()]
+    train = df[training_mask(df, q)]
     if train.empty:
         raise ValueError(f"No published training labels before {q}")
     return model().fit(train[list(FEATURES)], train.target), train
 
 
-def walk_forward(df, n_test=TEST_QUARTERS, min_firms=25, end=None):
-    """Score all methods on identical rows. An explicit end fixes a consecutive calendar window."""
-    scored = df[df.target.notna()]
-    counts = scored.groupby("quarter").size()
+def window_audit(df, n_test=TEST_QUARTERS, min_firms=MIN_FIRMS, end=None):
+    """Count each firm once before fitting. A fixed window never substitutes earlier quarters."""
+    if n_test < 1 or min_firms < 1:
+        raise ValueError("Window length and minimum firms must be positive")
+    if df.duplicated(["ticker", "quarter"]).any():
+        raise ValueError("Duplicate ticker and quarter in forecast panel")
     if end is None:
-        test_qs = counts[counts >= min_firms].index[-n_test:]
+        quarters = pd.period_range(df.quarter.min(), df.attrs.get("last_origin", df.quarter.max()), freq="Q")
     else:
-        test_qs = pd.period_range(end=end, periods=n_test, freq="Q")
-        missing = test_qs.difference(counts.index)
-        if len(missing):
-            raise ValueError(f"No scored rows for {list(map(str, missing))}")
+        quarters = pd.period_range(end=end, periods=n_test, freq="Q")
+    counts = df.groupby("quarter").target.agg(eligible="size", paired="count")
+    audit = counts.reindex(quarters, fill_value=0).rename_axis("quarter")
+    audit["as_of"] = [cutoff(q) for q in quarters]
+    audit["label_as_of"] = [cutoff(q + 1) for q in quarters]
+    audit["min_firms"] = min_firms
+    audit["missing_outcomes"] = audit.eligible - audit.paired
+    audit["training_rows"] = [training_mask(df, q).sum() for q in quarters]
+    audit["status"] = np.select(
+        [audit.eligible == 0, audit.paired == 0, audit.paired < min_firms, audit.training_rows == 0],
+        ["no eligible firms", "no outcomes", "thin", "no training labels"], default="ready")
+    return audit
+
+
+def walk_forward(df, n_test=TEST_QUARTERS, min_firms=MIN_FIRMS, end=None, audit_csv=None):
+    """Score all methods on the same paired firms, only when the entire window is ready."""
+    audit = window_audit(df, n_test, min_firms, end)
+    test_qs = audit.index[audit.status == "ready"][-n_test:]
+    if audit_csv:
+        audit.assign(selected=(len(test_qs) == n_test) & audit.index.isin(test_qs)).to_csv(audit_csv)
+    if len(test_qs) != n_test:
+        raise ValueError(f"Only {len(test_qs)}/{n_test} quarters ready with at least {min_firms} paired firms.\n"
+                         + audit[["eligible", "paired", "status"]].to_string())
+    scored = df[df.target.notna()]
     out = []
     for q in test_qs:
         test = scored[scored.quarter == q]
         m, _ = fit_at(df, q)
         pred = test.base * np.exp(m.predict(test[list(FEATURES)]))
         out.append(test.assign(gbm=pred))
-    if not out:
-        raise ValueError(f"No scored quarters with {min_firms} eligible firms.")
     res = pd.concat(out)
     ape = lambda p: (p - res.revenue).abs() / res.revenue
     res["drift"] = res.base * np.exp(res.yoy_1)
@@ -190,9 +215,15 @@ def main(args):
     parser.add_argument("tickers", nargs="*")
     parser.add_argument("--end", help="last target quarter in a fixed eight-quarter window, e.g. 2026Q3")
     parser.add_argument("--csv", help="save paired predictions, cutoffs, features and errors")
+    parser.add_argument("--audit-csv", help="save quarterly coverage before enforcing the window")
     opts = parser.parse_args(args)
-    df = panel(load())
-    res = walk_forward(df, end=opts.end)
+    if opts.csv and opts.csv == opts.audit_csv:
+        parser.error("Use separate files for predictions and coverage")
+    try:
+        df = panel(load())
+        res = walk_forward(df, end=opts.end, audit_csv=opts.audit_csv)
+    except ValueError as error:
+        parser.error(str(error))
     if opts.csv:
         res.to_csv(opts.csv, index=False)
     gbm, naive = res.ape_gbm.mean(), res.ape_naive.mean()

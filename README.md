@@ -64,10 +64,12 @@ The forecast now uses filings available by 23:59:59 New York time on day 60 of e
 Each target is valued at the following cutoff. Late or missing outcomes are excluded from scoring, and only labels available by the forecast date enter training. The three methods share every evaluated company, period and cutoff. The default uses the latest eight eligible quarters with at least 25 firms each. To request the original dates and export the predictions, run
 
 ```sh
-python -m finsight.forecast --end 2026Q3 --csv data/paired.csv
+python -m finsight.forecast --end 2026Q3 --audit-csv data/coverage.csv --csv data/paired.csv
 ```
 
-A fixed window requires at least one scored observation in each quarter. The command reports the numerical difference from the historical MAPE. Changes in the roster, data coverage and inventory feature can also affect it. Retain the source database and CSV together. The universe uses today's ticker list and the history available in the local extract.
+The fixed window covers eight consecutive quarters from 2024Q4 through 2026Q3. Each needs at least 25 distinct firms with both eligible inputs and a positive revenue outcome by the next cutoff. The coverage CSV lists both cutoffs, eligible firms, paired firms, missing outcomes, training rows and status by quarter. A thin or unscorable quarter stops the fixed run before fitting or exporting predictions. The rolling default also stops if fewer than eight eligible quarters exist.
+
+On success the command reports the numerical difference from the historical MAPE. Changes in the roster, data coverage and inventory feature can also affect it. Retain the source database and both CSVs together. The universe uses today's ticker list and the history available in the local extract.
 
 ## Run it
 
